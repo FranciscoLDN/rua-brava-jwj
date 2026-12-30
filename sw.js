@@ -1,4 +1,4 @@
-const CACHE='rua-brava-v5-icone-novo';
+const CACHE='rua-brava-v6-fullhd-fixo';
 const FILES=['./','index.html','game.js','musicas-rua.js','sprites-1.js','sprites-2.js','sprites-3.js','sprites-4.js','sprites-5.js','sprites-6.js','sprites-7.js','manifest.json','icon.svg'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});

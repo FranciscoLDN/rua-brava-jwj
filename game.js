@@ -2,8 +2,60 @@
 /* RUA BRAVA — Porto sem Lei · JWJ Produções · beat'em up em canvas */
 const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
 let W=844,H=390,DPR=1;
-function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);}
+/* ---------- qualidade de renderização (Full HD FIXO, aprovado por Francisco) ----------
+   'padrao' (default, modo seguro): escala = min(devicePixelRatio,2),
+   comportamento atual sem mudança.
+   'alta': Full HD FIXO, sem qualidade variável — a resolução interna é
+   calculada uma vez por tamanho/orientação da tela (lado maior =1920,
+   lado menor <=1080, total <=1920x1080 px; na tela 844x390 dá 1920x887,
+   em 390x844 dá 887x1920) e NUNCA desce por FPS: não há degraus, nem
+   ajuste adaptativo. O FPS é só medido p/ o selo do menu. Só muda a
+   resolução interna do canvas: gameplay, coordenadas (CSS px) e sprites
+   ficam intactos. */
+const SAVE_KEY='rua-brava-jwj-v1';
+let qualityMode='padrao';
+try{const _qs=JSON.parse(localStorage.getItem(SAVE_KEY));if(_qs&&_qs.quality==='alta')qualityMode='alta';}catch(e){}
+const HD_MAX_LONG=1920,HD_MAX_SHORT=1080,HD_MAX_PIXELS=1920*1080;
+let fpsWindow=0,fpsEma=0,frameMsEma=0; // FPS da última janela de 1s / média móvel (só medição)
+let _winFrames=0,_winStart=0;
+function renderScale(){
+ if(qualityMode!=='alta')return Math.min(devicePixelRatio||1,2); // padrão seguro, sem mudança
+ return Math.min(HD_MAX_LONG/Math.max(W,H),HD_MAX_SHORT/Math.min(W,H),Math.sqrt(HD_MAX_PIXELS/(W*H))); // fixo: sem fator de FPS
+}
+function resize(){
+ W=innerWidth;H=innerHeight;
+ const scale=renderScale();
+ let cw,ch;
+ if(qualityMode==='alta'){
+  cw=Math.max(1,Math.round(W*scale));ch=Math.max(1,Math.round(H*scale));
+  const lng=Math.max(cw,ch),sht=Math.min(cw,ch); // teto duro, mesmo com arredondamento
+  if(lng>HD_MAX_LONG||sht>HD_MAX_SHORT||cw*ch>HD_MAX_PIXELS){
+   const k=Math.min(HD_MAX_LONG/lng,HD_MAX_SHORT/sht,Math.sqrt(HD_MAX_PIXELS/(cw*ch)));
+   cw=Math.max(1,Math.floor(cw*k));ch=Math.max(1,Math.floor(ch*k));
+  }
+ }else{cw=Math.trunc(W*scale);ch=Math.trunc(H*scale);} // idêntico ao cálculo atual
+ cv.width=cw;cv.height=ch;DPR=cw/W;
+ ctx.setTransform(cw/W,0,0,ch/H,0,0);
+ ctx.imageSmoothingEnabled=true;
+ ctx.imageSmoothingQuality=qualityMode==='alta'?'high':'low';
+ _winFrames=0;_winStart=performance.now(); // realloc do canvas não entra na medição de FPS
+}
 addEventListener('resize',resize);resize();
+function sampleFps(now,rawMs){ // só mede FPS p/ o selo; nunca altera a resolução
+ if(!(rawMs>0)||rawMs>250){_winFrames=0;_winStart=now;return;} // troca de aba/engasgo isolado fora da média
+ frameMsEma=frameMsEma?frameMsEma*.92+rawMs*.08:rawMs;fpsEma=1000/frameMsEma;
+ if(!_winStart)_winStart=now;
+ _winFrames++;
+ const elapsed=now-_winStart;
+ if(elapsed<1000)return;
+ fpsWindow=_winFrames*1000/elapsed;_winFrames=0;_winStart=now;
+}
+function qualityInfo(){
+ return {mode:qualityMode,fixed:qualityMode==='alta',adaptive:false,
+  cssW:W,cssH:H,canvasW:cv.width,canvasH:cv.height,pixels:cv.width*cv.height,
+  scale:+DPR.toFixed(4),devicePixelRatio:devicePixelRatio||1,
+  fps:+fpsWindow.toFixed(1),fpsEma:+fpsEma.toFixed(1),frameMs:+frameMsEma.toFixed(2)};
+}
 const clamp=(v,a,b)=>v<a?a:v>b?b:v, lerp=(a,b,t)=>a+(b-a)*t, rnd=(a,b)=>a+Math.random()*(b-a), irnd=(a,b)=>Math.floor(rnd(a,b+1));
 const TAU=Math.PI*2;
 function seeded(n){let s=n*9301+49297;return()=>{s=(s*9301+49297)%233280;return s/233280;};}
@@ -153,9 +205,9 @@ function drawSprite(g,sheet,pose,x,yFeet,h,flip,hue,sat,flash,alpha,opt){
 }
 
 /* ---------- estado ---------- */
-const SAVE_KEY='rua-brava-jwj-v1';
-let save={record:0,sound:true,diff:'media',progress:null};
+let save={record:0,sound:true,diff:'media',progress:null,quality:'padrao'};
 try{const s=JSON.parse(localStorage.getItem(SAVE_KEY));if(s)save=Object.assign(save,s);}catch(e){}
+save.quality=qualityMode; // leitura do topo (antes do 1º resize) é a fonte da verdade
 function persist(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(save));}catch(e){}}
 let state='menu',stateT=0,menuIdx=0,selIdx=0,slideIdx=0,howto=false,pauseFrom=null;
 let G=null; // partida
@@ -1412,6 +1464,15 @@ function bigButton(x,y,w,h,label,color,selected){
  shadowText(label,x+w/2,y+h/2,Math.min(22,h*.42),'#fff');
  return{x,y,w,h};
 }
+function settingButton(x,y,w,h,caption,value,color,selected){
+ const g=ctx.createLinearGradient(0,y,0,y+h);g.addColorStop(0,color);g.addColorStop(1,'rgba(0,0,0,.55)');
+ ctx.save();if(selected){ctx.shadowColor=color;ctx.shadowBlur=22;}
+ panel(x,y,w,h,14,g,selected?'#fff':'rgba(255,255,255,.45)');ctx.restore();
+ txt(caption,x+w/2,y+h*.28,Math.min(11,h*.24),'rgba(255,255,255,.82)');
+ shadowText(value,x+w/2,y+h*.66,Math.min(19,h*.40,w*.17),'#fff');
+ return{x,y,w,h};
+}
+function qualityLabel(){return qualityMode==='alta'?'ALTA · HD':'PADRÃO';}
 function drawMenu(){
  drawScene(3,time*36,time);
  ctx.fillStyle='rgba(6,3,16,.38)';ctx.fillRect(0,0,W,H);
@@ -1428,14 +1489,22 @@ function drawMenu(){
  ctx.save();ctx.shadowColor='#dc2626';ctx.shadowBlur=26;
  shadowText('RUA BRAVA',W/2,H*.045+U*.14,Math.min(84,W*.115),'#facc15');ctx.restore();
  txt('— PORTO SEM LEI —',W/2,H*.045+U*.24,Math.max(15,U*.042),'#fff');
- const bw=Math.min(W*.78,360),bh2=Math.max(46,U*.105),bx=W/2-bw/2;let by=port?H*.30:H*.40;
- const items=[['▶  JOGAR','play','#dc2626']];
- if(save.progress)items.push(['↻  CONTINUAR · FASE '+(save.progress.stage+1),'continue','#2563eb']);
- items.push(['🥊  COMO JOGAR','howto','#059669']);
- items.push(['⚙  DIFICULDADE: '+(save.diff==='leve'?'LEVE':'MÉDIA'),'diff','#7c3aed']);
- items.push([(save.sound?'🔊  SOM: LIGADO':'🔇  SOM: DESLIGADO'),'sound','#475569']);
- menuBtns=items.map((it,i)=>{const b=bigButton(bx,by+i*(bh2+10),bw,bh2,it[0],it[2],menuIdx===i);b.action=it[1];return b;});
- if(save.record)shadowText('🏆 RECORDE: '+save.record+' PONTOS',W/2,by+items.length*(bh2+10)+16,15,'#fde68a');
+ const bw=Math.min(W*.78,360),bx=W/2-bw/2;let by=port?H*.30:H*.40;
+ const rows=[['▶  JOGAR','play','#dc2626']];
+ if(save.progress)rows.push(['↻  CONTINUAR · FASE '+(save.progress.stage+1),'continue','#2563eb']);
+ rows.push(['🥊  COMO JOGAR','howto','#059669']);
+ const settings=[['DIFICULDADE',save.diff==='leve'?'LEVE':'MÉDIA','diff','#7c3aed'],
+  ['QUALIDADE',qualityLabel(),'quality','#0891b2'],
+  ['SOM',save.sound?'LIGADO':'DESLIGADO','sound','#475569']];
+ const gap=10,nRows=rows.length+1;
+ let bh2=Math.max(46,U*.105);
+ const bottomLimit=H-(port?46:(save.record?52:34)); // reserva linha do recorde sem sobrepor o rodape
+ if(by+nRows*bh2+(nRows-1)*gap>bottomLimit)bh2=Math.max(36,(bottomLimit-by-(nRows-1)*gap)/nRows);
+ menuBtns=rows.map((it,i)=>{const b=bigButton(bx,by+i*(bh2+gap),bw,bh2,it[0],it[2],menuIdx===i);b.action=it[1];return b;});
+ const sy=by+rows.length*(bh2+gap),sw=(bw-gap*2)/3;
+ settings.forEach((st,i)=>{const b=settingButton(bx+i*(sw+gap),sy,sw,bh2,st[0],st[1],st[3],menuIdx===rows.length+i);b.action=st[2];menuBtns.push(b);});
+ if(save.record)shadowText('🏆 RECORDE: '+save.record+' PONTOS',W/2,sy+bh2+16,15,'#fde68a');
+ if(qualityMode==='alta')txt('✨ '+cv.width+'×'+cv.height+' FIXO'+(fpsWindow?' · '+Math.round(fpsWindow)+' FPS':''),10,port?H-42:H-16,12,'#67e8f9','left',700);
  txt(port?'5 fases · 3 lutadores · chefe: Dario Velloso':'5 fases · 3 lutadores · 1 chefe: Dario Velloso, o Dono do Cais',W/2,H-16,port?12:Math.max(11,U*.028),'rgba(255,255,255,.85)');
  if(howto){
   ctx.fillStyle='rgba(4,2,10,.82)';ctx.fillRect(0,0,W,H);
@@ -1528,12 +1597,13 @@ function drawPause(){
  drawPlay();
  ctx.fillStyle='rgba(4,2,12,.72)';ctx.fillRect(0,0,W,H);
  shadowText('⏸ PAUSA',W/2,H*.24,Math.min(48,W*.08),'#facc15');
- const bw=Math.min(W*.6,340),bh=52,bx=W/2-bw/2;
+ const bw=Math.min(W*.6,340),py=H*.36,bh=Math.min(52,Math.max(42,(H-14-py-36)/4)),bx=W/2-bw/2,sw=(bw-12)/2;
  menuBtns=[
-  Object.assign(bigButton(bx,H*.36,bw,bh,'▶  CONTINUAR','#059669',menuIdx===0),{action:'resume'}),
-  Object.assign(bigButton(bx,H*.36+bh+12,bw,bh,save.sound?'🔊  SOM: LIGADO':'🔇  SOM: DESLIGADO','#475569',menuIdx===1),{action:'sound'}),
-  Object.assign(bigButton(bx,H*.36+(bh+12)*2,bw,bh,'↻  REINICIAR FASE','#2563eb',menuIdx===2),{action:'restart'}),
-  Object.assign(bigButton(bx,H*.36+(bh+12)*3,bw,bh,'🏠  MENU PRINCIPAL','#dc2626',menuIdx===3),{action:'menu'})
+  Object.assign(bigButton(bx,py,bw,bh,'▶  CONTINUAR','#059669',menuIdx===0),{action:'resume'}),
+  Object.assign(settingButton(bx,py+bh+12,sw,bh,'SOM',save.sound?'LIGADO':'DESLIGADO','#475569',menuIdx===1),{action:'sound'}),
+  Object.assign(settingButton(bx+sw+12,py+bh+12,sw,bh,'QUALIDADE',qualityLabel(),'#0891b2',menuIdx===2),{action:'quality'}),
+  Object.assign(bigButton(bx,py+(bh+12)*2,bw,bh,'↻  REINICIAR FASE','#2563eb',menuIdx===3),{action:'restart'}),
+  Object.assign(bigButton(bx,py+(bh+12)*3,bw,bh,'🏠  MENU PRINCIPAL','#dc2626',menuIdx===4),{action:'menu'})
  ];
 }
 function drawGameOver(){
@@ -1580,12 +1650,17 @@ function menuAction(a){
  else if(a==='howto'){howto=!howto;}
  else if(a==='diff'){save.diff=save.diff==='leve'?'media':'leve';persist();}
  else if(a==='sound'){AU.setSound(!save.sound);}
+ else if(a==='quality'){setQuality(qualityMode==='alta'?'padrao':'alta');}
  else if(a==='resume'){setState('play');}
  else if(a==='restart'){startStage(G.stage,true);setState('play');}
  else if(a==='menu'){howto=false;menuIdx=0;setState('menu');AU.music(-1);}
  else if(a==='continue2'){G.lives=2;const sc=G.score;startStage(G.stage,true);G.score=sc;setState('play');}
  else if(a==='again'){selIdx=0;setState('select');}
  updateTouch();
+}
+function setQuality(mode){
+ qualityMode=mode==='alta'?'alta':'padrao';save.quality=qualityMode;persist();
+ resize(); // alta = Full HD fixo na hora; padrão = modo seguro
 }
 function chooseChar(id){
  AU.sfx('select');newGame(id,0,0,2);slideIdx=0;setState('story');AU.music(-1);
@@ -1659,7 +1734,9 @@ function draw(){
 let last=performance.now();
 function frame(now){
  requestAnimationFrame(frame);
- let dt=Math.min(.05,(now-last)/1000);last=now;time+=dt;
+ const rawMs=now-last;
+ let dt=Math.min(.05,rawMs/1000);last=now;time+=dt;
+ sampleFps(now,rawMs);
  if(shake>0)shake=Math.max(0,shake-dt*26);
  if(flashRed>0)flashRed=Math.max(0,flashRed-dt);
  if(hitstop>0){hitstop-=dt;draw();for(const k in pressed)delete pressed[k];return;}
@@ -1695,11 +1772,17 @@ if(TEST){
   hurtBoss:(n)=>{if(G.boss)hurtEnemy(G.boss,n||100,0,G.player.x);},
   teleport:(x)=>{G.player.x=x;G.cam=clamp(x-W*.42,0,99999);},
   god:()=>{G.player.hp=9999;G.player.maxhp=9999;G.player.energy=100;},
+  quality:()=>qualityInfo(),
+  setQuality:(m)=>{setQuality(m);return qualityInfo();},
+  feedFps:(fps,seconds)=>{ // injeta quadros sintéticos no medidor (teste: FPS baixo não muda a resolução fixa)
+    let t=performance.now()+10;const stepMs=1000/fps;
+    for(let i=0;i<Math.round(fps*seconds);i++){t+=stepMs;sampleFps(t,stepMs);}
+    return qualityInfo();},
   info:()=>({state,stage:G?G.stage:null,hp:G?Math.round(G.player.hp):null,energy:G?Math.round(G.player.energy):null,
     enemies:G?G.enemies.map(e=>({name:e.name,type:e.type,sheet:e.sheet,atk:e.atk,hp:Math.round(e.hp),st:e.state,x:Math.round(e.x),y:+e.y.toFixed(2),pose:poseFor(e,false),atkSide:e.atkSide,walkPhase:+(e.walkPhase||0).toFixed(2)})):[],
     player:G?{st:G.player.state,pose:poseFor(G.player,true),atkSide:G.player.atkSide,punchSide:G.player.punchSide,kickSide:G.player.kickSide,walkPhase:+G.player.walkPhase.toFixed(2),walkFrame:G.player.walkFrame,face:G.player.face}:null,
     music:{scene:AU.scene,step:AU.step,intense:AU.intense,tracks:Object.fromEntries(Object.entries(MUSIC_TRACKS).map(([k,v])=>[k,[v.lead.length,v.bass.length,v.drums]]))},
     boss:G&&G.boss?{hp:Math.round(G.boss.hp),phase:G.boss.phase,st:G.boss.state}:null,
-    score:G?G.score:null,lives:G?G.lives:null,px:G?Math.round(G.player.x):null,py:G?+G.player.y.toFixed(2):null,slow:G?+(G.player.slowT||0).toFixed(2):null,projectiles:G?G.projectiles.length:0,cam:G?Math.round(G.cam):null,wave:G?G.waveIdx:null,loaded,totalSheets:SHEET_NAMES.length})
+    score:G?G.score:null,lives:G?G.lives:null,px:G?Math.round(G.player.x):null,py:G?+G.player.y.toFixed(2):null,slow:G?+(G.player.slowT||0).toFixed(2):null,projectiles:G?G.projectiles.length:0,cam:G?Math.round(G.cam):null,wave:G?G.waveIdx:null,loaded,totalSheets:SHEET_NAMES.length,quality:qualityInfo()})
  };
 }
